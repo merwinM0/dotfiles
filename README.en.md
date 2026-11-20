@@ -25,5 +25,5 @@ Link the configuration with `stow --target="$HOME" tmux`. tmux handles the custo
 - [Configuration and usage notes](Config.md)
 - [Fish function guide](fish/.config/fish/functions/函数说明.md)
 - [Development conventions](AGENTS.md)
-- [Roadmap](READMAP.md)
+- [Roadmap](ROADMAP.md)
 - [Pi display patches](pi-ui/README.md)

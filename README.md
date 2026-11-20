@@ -25,5 +25,5 @@ stow --target="$HOME" fish foot
 - [配置与使用笔记](Config.md)
 - [Fish 函数说明](fish/.config/fish/functions/函数说明.md)
 - [开发约定](AGENTS.md)
-- [路线图](READMAP.md)
+- [路线图](ROADMAP.md)
 - [Pi 显示补丁](pi-ui/README.md)
