@@ -83,6 +83,10 @@ gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark'
 niri msg windows
 ```
 
+### 平铺窗口间距
+
+在 `niri/.config/niri/cfg/layout.kdl` 的 `layout` 块中，`gaps 8` 将平铺窗口间距设为 8 个逻辑像素。`struts {}` 不添加额外的外边距。保存后 Niri 会自动重载。
+
 ### 亮青活动窗口边框
 
 配置文件：`niri/.config/niri/cfg/layout.kdl`。活动窗口的焦点边框宽度为 `2`，使用亮青 `#8be9e1`，与 Fish / Yazi 的强调色一致；不改变布局、圆角或快捷键。
