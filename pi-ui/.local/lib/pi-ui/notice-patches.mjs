@@ -1,3 +1,15 @@
+export function noticeMethods(version) {
+  return [
+    ["showError", "error", "错误"], ["showWarning", "warning", "警告"],
+    ["showStatus", "muted", "状态"], ["showManagedToolStatus", "muted", "工具状态"],
+    ["addCacheWarmingUsage", "dim", "缓存"], ["addCacheMissNotice", "warning", "缓存提示"],
+    ["addCompactionCostNotice", "warning", "上下文用量"],
+    ["showNewVersionNotification", "warning", "版本更新", true],
+    ["showPackageUpdateNotification", "warning", "扩展更新", true],
+    ...(version === "1.7.0" ? [["maybeShowThinkingDropNotice", "warning", "思考提示"]] : []),
+  ];
+}
+
 export function patchNotices(runtime, frames) {
   const { InteractiveMode } = runtime;
   const { ThemedText, DynamicBorder } = runtime.components;
@@ -25,15 +37,7 @@ export function patchNotices(runtime, frames) {
     return init.apply(this, args);
   };
 
-  const methods = [
-    ["showError", "error", "错误"], ["showWarning", "warning", "警告"],
-    ["showStatus", "muted", "状态"], ["showManagedToolStatus", "muted", "工具状态"],
-    ["addCacheWarmingUsage", "dim", "缓存"], ["addCacheMissNotice", "warning", "缓存提示"],
-    ["addCompactionCostNotice", "warning", "上下文用量"],
-    ["showNewVersionNotification", "warning", "版本更新", true],
-    ["showPackageUpdateNotification", "warning", "扩展更新", true],
-  ];
-  for (const [name, role, label, group = false] of methods) {
+  for (const [name, role, label, group = false] of noticeMethods(runtime.version)) {
     const original = InteractiveMode.prototype[name];
     InteractiveMode.prototype[name] = function (...args) {
       const state = ensure(this);

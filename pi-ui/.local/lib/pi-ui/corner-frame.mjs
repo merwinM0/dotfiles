@@ -1,7 +1,7 @@
 import { transparentSgr } from "./ansi.mjs";
 
 // Dependencies come from the SAME installed pi-tui instance as the unbundled CLI.
-export function createFrameSystem({ tui, dispatchMouseEvent, isImageLine, theme }) {
+export function createFrameSystem({ tui, dispatchMouseEvent, isImageLine, getImageLineExtent, cacheReadOnlyLines, theme }) {
   const { visibleWidth, truncateToWidth, stripTerminalSequences } = tui;
   const decorated = new WeakMap();
 
@@ -14,6 +14,7 @@ export function createFrameSystem({ tui, dispatchMouseEvent, isImageLine, theme 
     }
 
     invalidate() {
+      this.cache = undefined;
       this.layout = undefined;
       this.child.invalidate?.();
     }
@@ -33,33 +34,61 @@ export function createFrameSystem({ tui, dispatchMouseEvent, isImageLine, theme 
       }
       const innerWidth = width - 2;
       const raw = this.child.render(innerWidth);
+      if (!raw.length) {
+        this.layout = undefined;
+        return raw;
+      }
+      const role = typeof this.role === "function" ? this.role(raw) : this.role;
+      const label = String(typeof this.label === "function" ? this.label() : this.label);
+      const color = text => theme.fg(role, text);
+      const side = color("┃");
+      // Pi 1.7 shares read-only child lines; keep our array stable too so parent layouts can reuse it.
+      const cached = this.cache;
+      if (cached?.raw === raw && cached.width === width && cached.label === label && cached.side === side) {
+        this.layout = cached.layout;
+        return cached.lines;
+      }
+      const save = (lines, layout) => {
+        this.layout = layout;
+        if (cacheReadOnlyLines) this.cache = { raw, width, label, side, lines, layout };
+        return lines;
+      };
       const blank = line => !isImageLine(line) && !line.includes("\x1b]133;") && !stripTerminalSequences(line).trim();
+      const imageRows = new Set();
+      if (getImageLineExtent) {
+        for (let row = 0; row < raw.length; row++) {
+          if (!isImageLine(raw[row])) continue;
+          const extent = getImageLineExtent(raw[row]);
+          if (!extent) continue;
+          for (let i = Math.max(0, row + extent.firstRow); i <= Math.min(row + extent.lastRow, raw.length - 1); i++) {
+            imageRows.add(i);
+          }
+        }
+      }
       let first = 0;
       let last = raw.length;
-      while (first < last && blank(raw[first])) first++;
-      while (last > first && blank(raw[last - 1])) last--;
-      if (first === last) {
-        this.layout = undefined;
-        return [];
-      }
-      const body = raw.slice(first, last);
-      const role = typeof this.role === "function" ? this.role(raw) : this.role;
-      const label = typeof this.label === "function" ? this.label() : this.label;
-      const title = truncateToWidth(stripTerminalSequences(String(label)), width - 8, "");
+      while (first < last && !imageRows.has(first) && blank(raw[first])) first++;
+      while (last > first && !imageRows.has(last - 1) && blank(raw[last - 1])) last--;
+      if (first === last) return save([], undefined);
+      const title = truncateToWidth(stripTerminalSequences(label), width - 8, "");
       const left = title ? `┏━ ${title} ` : "┏━";
-      const color = text => theme.fg(role, text);
       const top = color(left + "━".repeat(Math.max(0, width - visibleWidth(left) - 1)) + "┓");
       const bottom = color("┗" + "━".repeat(width - 2) + "┛");
-      const lines = body.map(line => {
-        // Graphics lines contain protocol metadata and must not be sliced or prefixed.
-        if (isImageLine(line)) return line;
+      const lines = this.gap ? ["", `\x1b[49m${top}`] : [`\x1b[49m${top}`];
+      for (let index = first; index < last; index++) {
+        const line = raw[index];
+        // Keep protocol rows and their reserved padding intact (Kitty below, iTerm2 above).
+        if (isImageLine(line)) {
+          lines.push(line);
+          continue;
+        }
         const transparent = transparentSgr(line);
-        const fitted = visibleWidth(transparent) > innerWidth ? truncateToWidth(transparent, innerWidth, "") : transparent;
-        return `\x1b[49m${color("┃")}${fitted}\x1b[49m${" ".repeat(Math.max(0, innerWidth - visibleWidth(fitted)))}${color("┃")}`;
-      });
-      const gap = this.gap ? 1 : 0;
-      this.layout = { framed: true, innerWidth, first, rawHeight: raw.length, bodyHeight: body.length, gap };
-      return [...(gap ? [""] : []), `\x1b[49m${top}`, ...lines, `\x1b[49m${bottom}`];
+        const inner = visibleWidth(transparent) > innerWidth ? truncateToWidth(transparent, innerWidth, "") : transparent;
+        lines.push(imageRows.has(index) && blank(line) ? inner
+          : `\x1b[49m${side}${inner}\x1b[49m${" ".repeat(Math.max(0, innerWidth - visibleWidth(inner)))}${side}`);
+      }
+      lines.push(`\x1b[49m${bottom}`);
+      return save(lines, { framed: true, innerWidth, first, rawHeight: raw.length, bodyHeight: last - first, gap: this.gap ? 1 : 0 });
     }
 
     handleInput(data) {

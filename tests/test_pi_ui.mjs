@@ -20,6 +20,7 @@ const message = content => ({ role: "assistant", content, stopReason: "stop", ti
 const event = overrides => ({ type: "click", button: "left", x: 4, y: 2, width: 60, height: 10,
   screenX: 104, screenY: 102, shift: false, alt: false, ctrl: false, ...overrides });
 const countFrames = lines => (plain(lines).match(/┏/g) ?? []).length;
+const pi17Only = { skip: installation.version !== "1.7.0" };
 
 function bounds(lines, width) {
   for (const line of lines) assert.ok(tui.visibleWidth(line) <= width, `${tui.visibleWidth(line)} > ${width}`);
@@ -49,10 +50,10 @@ test("frames have continuous horizontal borders and user messages are labeled mo
 });
 
 test("only explicitly reviewed Pi versions pass the compatibility guard", () => {
-  assert.deepEqual(SUPPORTED_VERSIONS, ["1.4.0", "1.5.0"]);
+  assert.deepEqual(SUPPORTED_VERSIONS, ["1.4.0", "1.5.0", "1.7.0"]);
   assert.equal(supportsVersion(installation.version), true);
   for (const version of SUPPORTED_VERSIONS) assert.equal(supportsVersion(version), true);
-  for (const version of ["1.5.1", "1.6.0", "2.0.0", "1.5.0-beta.1", "", undefined]) {
+  for (const version of ["1.5.1", "1.6.0", "1.6.1", "1.7.1", "2.0.0", "1.7.0-beta.1", "", undefined]) {
     assert.equal(supportsVersion(version), false);
   }
 });
@@ -138,6 +139,19 @@ test("launcher leaves redirected, print, JSON, RPC and maintenance commands alon
   assert.equal(wantsInteractivePatch(["--", "--print"], terminal), true);
 });
 
+test("Pi 1.7 agent-dir works before subcommands without changing the real arguments", () => {
+  const terminal = { stdin: true, stdout: true };
+  const args = Object.freeze(["--agent-dir", "/tmp/pi profile", "--session", "fixture"]);
+  assert.equal(wantsInteractivePatch(args, terminal), true);
+  assert.deepEqual(args, ["--agent-dir", "/tmp/pi profile", "--session", "fixture"]);
+  for (const rest of [["list"], ["update"], ["--version"], ["--print"], ["--mode", "rpc"], ["--mode", "json"]]) {
+    assert.equal(wantsInteractivePatch(["--agent-dir", "/tmp/profile", ...rest], terminal), false);
+  }
+  assert.equal(wantsInteractivePatch(["--agent-dir", "--print", "--session", "fixture"], terminal), true);
+  assert.equal(wantsInteractivePatch(["--", "--agent-dir"], terminal), true);
+  assert.equal(wantsInteractivePatch(["--agent-dir"], terminal), false);
+});
+
 test("wrong packages and unsupported Pi versions fail before patching", async () => {
   const root = mkdtempSync(join(tmpdir(), "pi-ui-version-"));
   try {
@@ -147,6 +161,8 @@ test("wrong packages and unsupported Pi versions fail before patching", async ()
     assert.throws(() => inspectRoot(root), /不是 Pi/);
     writeFileSync(join(root, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "9.0.0" }));
     await assert.rejects(applyPatch(root), /当前为 9.0.0/);
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "1.7.0" }));
+    await assert.rejects(applyPatch(root), { code: "ENOENT", path: join(root, "dist/cli.js") });
   } finally { rmSync(root, { recursive: true }); }
 });
 
@@ -176,6 +192,44 @@ test("image protocol rows are passed through unchanged", () => {
   const image = "\x1b_Ga=T,f=24,s=1,v=1;AAAA\x1b\\";
   const frame = new frames.CornerFrame({ render: () => [image], invalidate() {} });
   assert.equal(frame.render(40)[1], image);
+});
+
+test("Pi 1.7 preserves blank rows reserved for multi-row Kitty and iTerm2 images", pi17Only, () => {
+  const kitty = "\x1b_Ga=T,c=5,r=3;AAAA\x1b\\";
+  const iterm = "\x1b[2A\x1b]1337;File=inline=1;width=5:AAAA\x07";
+  for (const rows of [[kitty, "", ""], ["", "", iterm]]) {
+    const raw = Object.freeze(["", ...rows, ""]);
+    const frame = new frames.CornerFrame({ render: () => raw });
+    assert.deepEqual(frame.render(40).slice(1, -1), rows);
+    assert.equal(frame.render(7)[rows[0] ? 1 : 3], rows[0] || rows[2]);
+  }
+});
+
+test("Pi 1.7 reuses immutable formatted lines but redraws changes in content, style or columns", pi17Only, () => {
+  let raw = Object.freeze(["", "中文 fixture", ""]);
+  let role = "accent";
+  let label = "状态";
+  let invalidated = false;
+  const frame = new frames.CornerFrame({ render: () => raw, invalidate() { invalidated = true; } }, {
+    role: () => role, label: () => label,
+  });
+  const first = frame.render(60);
+  assert.equal(frame.render(60), first);
+  assert.deepEqual(raw, ["", "中文 fixture", ""]);
+  role = "warning";
+  const warning = frame.render(60);
+  assert.notDeepEqual(warning, first);
+  label = "提示";
+  assert.match(plain(frame.render(60)), /提示/);
+  raw = Object.freeze(["replacement"]);
+  const replacement = frame.render(60);
+  assert.match(plain(replacement), /replacement/);
+  assert.notDeepEqual(frame.render(40), replacement);
+  const before = frame.render(40);
+  frame.invalidate();
+  assert.ok(invalidated);
+  assert.notEqual(frame.render(40), before);
+  assert.deepEqual(frame.render(40), before);
 });
 
 test("mouse coordinates account for corners, outer gap and trimmed child rows", () => {
@@ -285,6 +339,15 @@ test("manual commands retain streamed output and do not retain old horizontal ru
   } finally { bash.setComplete(0, false); }
 });
 
+test("Pi 1.7 keeps the full-output write error visible for a truncated shell command", pi17Only, () => {
+  const bash = new c.BashExecutionComponent("printf fixture", ui);
+  bash.appendOutput("fixture\n");
+  bash.setComplete(0, false, { truncated: true }, undefined, "No space left on device");
+  const lines = bash.render(100);
+  assert.equal(countFrames(lines), 1);
+  assert.match(plain(lines), /Could not save the full output: No space left on device/);
+});
+
 test("summary, skill, custom messages and custom entries retain expansion", () => {
   const components = [
     new c.CompactionSummaryMessageComponent({ summary: "summary fixture", tokensBefore: 2000 }),
@@ -320,6 +383,32 @@ test("status deduplication and error/warning notice frames preserve stored refer
   assert.equal(countFrames(lines), 3);
   assert.match(plain(lines), /错误/); assert.match(plain(lines), /警告/);
   noBackground(lines);
+});
+
+test("Pi 1.7 frames reasoning-drop warnings without overriding notice settings or deduplication", pi17Only, () => {
+  const diagnostics = [{ type: "openai_input_transformations",
+    details: { transformations: [{ type: "reasoning", reason: "prefix_mismatch" }] } }];
+  const input = { ...message([]), diagnostics };
+  let enabled = false;
+  let branch = [];
+  const host = {
+    chatContainer: new tui.Container(),
+    settingsManager: { getNotices: () => ({ reasoningDrops: enabled }) },
+    sessionManager: { getBranch: () => branch },
+  };
+  const showNotice = runtime.InteractiveMode.prototype.maybeShowThinkingDropNotice.bind(host);
+  showNotice(input);
+  assert.equal(host.chatContainer.children.length, 0);
+  enabled = true;
+  showNotice(input);
+  const lines = host.chatContainer.render(80);
+  assert.equal(countFrames(lines), 1);
+  assert.match(plain(lines), /思考提示/);
+  assert.match(plain(lines), /dropped 1 reasoning item: prefix_mismatch/);
+  noBackground(lines);
+  branch = [{ type: "message", message: input }];
+  showNotice(input);
+  assert.equal(host.chatContainer.render(80), lines);
 });
 
 test("update notification is one common frame instead of nested text frames", () => {

@@ -1,3 +1,4 @@
+import { accessSync, constants } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -5,7 +6,7 @@ import { inspectRoot, SUPPORTED_VERSIONS, supportsVersion } from "./installation
 import { createFrameSystem } from "./corner-frame.mjs";
 import { patchMessages } from "./message-patches.mjs";
 import { patchTools } from "./tool-patches.mjs";
-import { patchNotices } from "./notice-patches.mjs";
+import { noticeMethods, patchNotices } from "./notice-patches.mjs";
 
 const applied = new Map();
 const modules = {
@@ -24,6 +25,7 @@ export async function applyPatch(root) {
     throw new Error(`角框补丁已验证 Pi ${SUPPORTED_VERSIONS.join(" / ")}，当前为 ${installation.version}；未验证版本使用原版界面。`);
   }
   if (applied.has(installation.root)) return applied.get(installation.root);
+  accessSync(installation.plainEntry, constants.R_OK);
   const require = createRequire(join(installation.root, "package.json"));
   const tuiEntry = require.resolve("@earendil-works/pi-tui");
   const uiRoot = join(installation.root, "dist/modes/interactive");
@@ -42,15 +44,17 @@ export async function applyPatch(root) {
     [components.ToolExecutionComponent, "render"], [components.ToolExecutionComponent, "handleMouse"],
     [components.BashExecutionComponent, "updateDisplay"], [interactive.InteractiveMode, "init"],
     [tui.TuiAltScreen, "beforeTerminalStart"], [themeModule.Theme, "bg"],
-    ...["showError", "showWarning", "showStatus", "showManagedToolStatus", "addCacheWarmingUsage",
-      "addCacheMissNotice", "addCompactionCostNotice", "showNewVersionNotification", "showPackageUpdateNotification"]
-      .map(name => [interactive.InteractiveMode, name]),
+    ...noticeMethods(installation.version).map(([name]) => [interactive.InteractiveMode, name]),
   ];
   for (const [component, method] of expected) {
     if (typeof component.prototype[method] !== "function") throw new Error(`Pi 组件接口改变：${method}`);
   }
+  const cacheReadOnlyLines = installation.version === "1.7.0";
+  const getImageLineExtent = cacheReadOnlyLines ? images.getImageLineExtent : undefined;
+  if (cacheReadOnlyLines && typeof getImageLineExtent !== "function") throw new Error("Pi 组件接口改变：getImageLineExtent");
   const runtime = { ...installation, tui, components, themeModule, InteractiveMode: interactive.InteractiveMode };
-  const frames = createFrameSystem({ tui, dispatchMouseEvent: mouse.dispatchMouseEvent, isImageLine: images.isImageLine, theme: themeModule.theme });
+  const frames = createFrameSystem({ tui, dispatchMouseEvent: mouse.dispatchMouseEvent, isImageLine: images.isImageLine,
+    getImageLineExtent, cacheReadOnlyLines, theme: themeModule.theme });
   // Keep panels transparent even if the user switches to another palette in /settings.
   const background = themeModule.Theme.prototype.bg;
   themeModule.Theme.prototype.bg = function (token, text) {
